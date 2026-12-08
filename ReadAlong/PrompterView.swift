@@ -235,7 +235,9 @@ struct PrompterSurface: UIViewRepresentable {
     let renderer: PrompterRenderer
 
     func makeUIView(context: Context) -> LayerHostView {
-        LayerHostView(hosted: renderer.displayLayer)
+        let view = LayerHostView(hosted: renderer.displayLayer)
+        view.renderer = renderer
+        return view
     }
 
     func updateUIView(_ uiView: LayerHostView, context: Context) {}
@@ -243,6 +245,13 @@ struct PrompterSurface: UIViewRepresentable {
 
 final class LayerHostView: UIView {
     private let hosted: CALayer
+    weak var renderer: PrompterRenderer?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        // The floating window animates out of this view, so it needs a window.
+        if window != nil { renderer?.attach(sourceView: self) }
+    }
 
     init(hosted: CALayer) {
         self.hosted = hosted

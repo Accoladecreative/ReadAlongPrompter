@@ -39,6 +39,8 @@ final class PrompterRenderer: NSObject {
     private var pool: CVPixelBufferPool?
     private var possibleObservation: NSKeyValueObservation?
     private var layerFailed = false
+    private let pipImageView = UIImageView()
+    private var feedPiP = false
     private var appObservers: [NSObjectProtocol] = []
     private var okFrames = 0
     private var busyFrames = 0
@@ -79,23 +81,6 @@ final class PrompterRenderer: NSObject {
     // MARK: Lifecycle
 
     func start() {
-        if pipController == nil, AVPictureInPictureController.isPictureInPictureSupported() {
-            let source = AVPictureInPictureController.ContentSource(
-                sampleBufferDisplayLayer: displayLayer,
-                playbackDelegate: self
-            )
-            let pip = AVPictureInPictureController(contentSource: source)
-            pip.delegate = self
-            // Swiping home while the prompter is open floats it automatically.
-            pip.canStartPictureInPictureAutomaticallyFromInline = true
-            possibleObservation = pip.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] controller, _ in
-                let possible = controller.isPictureInPicturePossible
-                dlog("PIP possible: \(possible)")
-                DispatchQueue.main.async { self?.onPossibleChange?(possible) }
-            }
-            pipController = pip
-        }
-
         guard timer == nil else { return }
         // A plain timer (not CADisplayLink) keeps drawing while the app is in
         // the background, which is when the floating window is on screen.
@@ -104,6 +89,37 @@ final class PrompterRenderer: NSObject {
         t.setEventHandler { [weak self] in self?.tick() }
         t.resume()
         timer = t
+    }
+
+    /// Video call style Picture in Picture. iOS blocks "video playback" windows
+    /// while the Camera app is on screen, but keeps call windows live, and it
+    /// shows our own view (no play or pause buttons).
+    func attach(sourceView: UIView) {
+        guard pipController == nil, AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        let callVC = AVPictureInPictureVideoCallViewController()
+        callVC.preferredContentSize = Self.frameSize
+        callVC.view.backgroundColor = .black
+        pipImageView.frame = callVC.view.bounds
+        pipImageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        pipImageView.contentMode = .scaleAspectFit
+        pipImageView.backgroundColor = .black
+        callVC.view.addSubview(pipImageView)
+
+        let source = AVPictureInPictureController.ContentSource(
+            activeVideoCallSourceView: sourceView,
+            contentViewController: callVC
+        )
+        let pip = AVPictureInPictureController(contentSource: source)
+        pip.delegate = self
+        // Swiping home while the prompter is open floats it automatically.
+        pip.canStartPictureInPictureAutomaticallyFromInline = true
+        possibleObservation = pip.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] controller, _ in
+            let possible = controller.isPictureInPicturePossible
+            dlog("PIP possible: \(possible)")
+            DispatchQueue.main.async { self?.onPossibleChange?(possible) }
+        }
+        pipController = pip
+        dlog("PIP ready (video call style)")
     }
 
     func stop() {
@@ -293,7 +309,7 @@ final class PrompterRenderer: NSObject {
                 ctx.fill(bar)
                 let style = NSMutableParagraphStyle()
                 style.alignment = .center
-                let label = NSAttributedString(string: "PAUSED · tap the window, then ▶︎", attributes: [
+                let label = NSAttributedString(string: "PAUSED · resume in ReadAlong", attributes: [
                     .font: UIFont.systemFont(ofSize: 64, weight: .heavy),
                     .foregroundColor: UIColor.white,
                     .paragraphStyle: style
@@ -301,6 +317,10 @@ final class PrompterRenderer: NSObject {
                 label.draw(in: bar.insetBy(dx: 20, dy: 38))
             }
             UIGraphicsPopContext()
+
+            if feedPiP, let image = ctx.makeImage() {
+                pipImageView.image = UIImage(cgImage: image)
+            }
         }
         CVPixelBufferUnlockBaseAddress(pb, [])
 
@@ -424,6 +444,7 @@ extension PrompterRenderer: AVPictureInPictureSampleBufferPlaybackDelegate {
 extension PrompterRenderer: AVPictureInPictureControllerDelegate {
     func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         dlog("PIP will start")
+        feedPiP = true
     }
 
     func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
@@ -437,6 +458,7 @@ extension PrompterRenderer: AVPictureInPictureControllerDelegate {
 
     func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         dlog("PIP stopped")
+        feedPiP = false
         onActiveChange?(false)
     }
 
