@@ -1,0 +1,156 @@
+import Foundation
+import Observation
+
+/// Holds the script as words and decides where you are in it from what the
+/// speech recognizer hears. The matching is forgiving: it handles misheard
+/// words, skipped words, filler ("um") and ad libs.
+@Observable
+final class PrompterEngine {
+    /// The script laid out for display: words joined by spaces, one paragraph per line.
+    private(set) var displayText = ""
+    /// Range of every word inside `displayText` (UTF16, ready for TextKit).
+    private(set) var wordRanges: [NSRange] = []
+    /// Bumped every time a new script is loaded.
+    private(set) var version = 0
+
+    /// Index of the next word to say. Equal to word count once finished.
+    var current = 0
+    var isPaused = false
+    /// False in fixed speed mode: speech is still captured (it keeps the app
+    /// alive in the background) but is not used to move the text.
+    var followVoice = true
+
+    @ObservationIgnored private var norm: [String] = []
+
+    var wordCount: Int { wordRanges.count }
+
+    func load(_ text: String) {
+        var out = ""
+        var location = 0
+        var ranges: [NSRange] = []
+        var norms: [String] = []
+
+        let paragraphs = text
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+
+        for (pi, paragraph) in paragraphs.enumerated() {
+            let words = paragraph.split(whereSeparator: { $0.isWhitespace })
+            for (wi, w) in words.enumerated() {
+                if wi > 0 { out += " "; location += 1 }
+                let word = String(w)
+                let length = word.utf16.count
+                out += word
+                ranges.append(NSRange(location: location, length: length))
+                norms.append(Self.normalize(word))
+                location += length
+            }
+            if pi < paragraphs.count - 1 { out += "\n"; location += 1 }
+        }
+
+        displayText = out
+        wordRanges = ranges
+        norm = norms
+        current = 0
+        version += 1
+    }
+
+    func jump(to index: Int) {
+        current = min(max(index, 0), wordRanges.count)
+    }
+
+    /// Called with the full transcript of the current recognition task.
+    func handleHeard(_ raw: [String]) {
+        guard followVoice, !isPaused, !norm.isEmpty else { return }
+        let heard = raw
+            .flatMap { $0.split(whereSeparator: { $0.isWhitespace }) }
+            .map { Self.normalize(String($0)) }
+            .filter { !$0.isEmpty }
+        align(heard)
+    }
+
+    // MARK: Matching
+
+    /// Looks at the last few words heard and finds the spot in the script
+    /// (near where we are) that best explains them. Only moves forward.
+    private func align(_ heard: [String]) {
+        let tail = Array(heard.suffix(8))
+        guard let lastWord = tail.last else { return }
+        let lo = max(0, current - 3)
+        let hi = min(norm.count - 1, current + 30)
+        guard lo <= hi else { return }
+
+        var best = -1
+        var bestScore = 0.0
+        for j in lo...hi {
+            // The newest word heard has to land on this script word.
+            guard Self.similar(lastWord, norm[j]) else { continue }
+            var score = 0.0
+            var si = j
+            var t = tail.count - 1
+            while t >= 0 && si >= 0 {
+                if Self.similar(tail[t], norm[si]) {
+                    score += 1; si -= 1
+                } else if si > 0 && Self.similar(tail[t], norm[si - 1]) {
+                    score += 0.6; si -= 2          // speaker skipped a word
+                } else {
+                    score -= 0.25                   // misheard word or filler
+                }
+                t -= 1
+            }
+            score -= Double(abs(j + 1 - current)) * 0.03   // prefer staying close
+            if score > bestScore { bestScore = score; best = j }
+        }
+
+        guard best >= 0 else { return }
+        let jump = best + 1 - current
+        guard jump > 0 else { return }
+        // Small steps need little evidence; big jumps need several matching words.
+        let needed = jump <= 4 ? 0.7 : 2.2
+        if bestScore >= needed {
+            current = best + 1
+        }
+    }
+
+    static func normalize(_ word: String) -> String {
+        var out = ""
+        for ch in word.lowercased() where ch.isLetter || ch.isNumber {
+            out.append(ch)
+        }
+        return numberWords[out] ?? out
+    }
+
+    static func similar(_ a: String, _ b: String) -> Bool {
+        if a.isEmpty || b.isEmpty { return false }
+        if a == b { return true }
+        let m = min(a.count, b.count)
+        guard m >= 4 else { return false }
+        if a.hasPrefix(b) || b.hasPrefix(a) { return true }
+        if abs(a.count - b.count) > 2 { return false }
+        return distance(Array(a), Array(b)) <= (m >= 7 ? 2 : 1)
+    }
+
+    private static func distance(_ a: [Character], _ b: [Character]) -> Int {
+        if a.isEmpty { return b.count }
+        if b.isEmpty { return a.count }
+        var prev = Array(0...b.count)
+        for i in 1...a.count {
+            var row = [i] + Array(repeating: 0, count: b.count)
+            for j in 1...b.count {
+                row[j] = min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1))
+            }
+            prev = row
+        }
+        return prev[b.count]
+    }
+
+    private static let numberWords: [String: String] = [
+        "zero": "0", "one": "1", "two": "2", "three": "3", "four": "4",
+        "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9",
+        "ten": "10", "eleven": "11", "twelve": "12", "thirteen": "13",
+        "fourteen": "14", "fifteen": "15", "sixteen": "16", "seventeen": "17",
+        "eighteen": "18", "nineteen": "19", "twenty": "20", "thirty": "30",
+        "forty": "40", "fifty": "50", "hundred": "100"
+    ]
+}

@@ -1,0 +1,252 @@
+import SwiftUI
+import UIKit
+
+/// Owns everything one prompting session needs.
+@Observable
+final class PrompterSession {
+    let engine = PrompterEngine()
+    let renderer: PrompterRenderer
+    let listener = SpeechListener()
+
+    var status = "Starting…"
+    var listening = false
+    var pipPossible = false
+    var pipActive = false
+    var message: String?
+
+    init(text: String) {
+        engine.load(text)
+        renderer = PrompterRenderer(engine: engine)
+        renderer.onPossibleChange = { [weak self] possible in self?.pipPossible = possible }
+        renderer.onActiveChange = { [weak self] active in self?.pipActive = active }
+        renderer.onError = { [weak self] text in self?.message = text }
+        listener.onWords = { [weak self] words in self?.engine.handleHeard(words) }
+        listener.onState = { [weak self] state in self?.status = state }
+    }
+
+    @MainActor
+    func begin() async {
+        renderer.start()
+        let allowed = await SpeechListener.requestPermissions()
+        guard allowed else {
+            status = "Mic or speech permission is off"
+            message = "Turn on Microphone and Speech Recognition for ReadAlong in the Settings app."
+            return
+        }
+        do {
+            try listener.start()
+            listening = true
+        } catch {
+            status = "Mic failed to start"
+            message = error.localizedDescription
+        }
+    }
+
+    func end() {
+        listener.stop()
+        listening = false
+        renderer.stop()
+    }
+}
+
+struct PrompterView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var session: PrompterSession
+
+    @AppStorage("fontSize") private var fontSize: Double = 110
+    @AppStorage("mirror") private var mirror = false
+    @AppStorage("autoScroll") private var autoScroll = false
+    @AppStorage("speed") private var speed: Double = 70
+
+    init(text: String) {
+        _session = State(initialValue: PrompterSession(text: text))
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    surface
+                    statusRow
+                    mainButtons
+                    lineButtons
+                    settings
+                    Text("Tap Float, then swipe up and open Camera, TikTok or Instagram. The floating window follows your voice while you record. Tap a word above to jump to it.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding()
+            }
+            .navigationTitle("Prompter")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Done") {
+                        session.end()
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
+        .onDisappear {
+            session.end()
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
+        .task {
+            applySettings()
+            await session.begin()
+        }
+        .onChange(of: fontSize) { applySettings() }
+        .onChange(of: mirror) { applySettings() }
+        .onChange(of: autoScroll) { applySettings() }
+        .onChange(of: speed) { applySettings() }
+        .alert("Heads up", isPresented: Binding(
+            get: { session.message != nil },
+            set: { if !$0 { session.message = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(session.message ?? "")
+        }
+    }
+
+    // MARK: Pieces
+
+    private var surface: some View {
+        PrompterSurface(renderer: session.renderer)
+            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            .overlay {
+                GeometryReader { geo in
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { location in
+                            if let i = session.renderer.wordIndex(at: location, viewSize: geo.size) {
+                                session.engine.jump(to: i)
+                            }
+                        }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(.white.opacity(0.15)))
+    }
+
+    private var statusRow: some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(session.listening && !session.engine.isPaused ? Color.green : Color.gray)
+                .frame(width: 8, height: 8)
+            Text(session.engine.isPaused ? "Paused" : session.status)
+                .font(.subheadline)
+            Spacer()
+            Text("\(min(session.engine.current, session.engine.wordCount)) / \(session.engine.wordCount) words")
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var mainButtons: some View {
+        HStack(spacing: 12) {
+            Button {
+                session.engine.isPaused.toggle()
+                session.renderer.refreshPlaybackState()
+            } label: {
+                Label(session.engine.isPaused ? "Resume" : "Pause",
+                      systemImage: session.engine.isPaused ? "play.fill" : "pause.fill")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+
+            Button {
+                session.renderer.togglePiP()
+            } label: {
+                Label(session.pipActive ? "Stop floating" : "Float",
+                      systemImage: session.pipActive ? "pip.exit" : "pip.enter")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.yellow)
+            .foregroundStyle(.black)
+            .disabled(!session.pipPossible && !session.pipActive)
+        }
+        .controlSize(.large)
+    }
+
+    private var lineButtons: some View {
+        HStack(spacing: 12) {
+            Button { session.engine.jump(to: 0) } label: {
+                Label("Top", systemImage: "arrow.up.to.line").frame(maxWidth: .infinity)
+            }
+            Button { session.renderer.lineJump(-1) } label: {
+                Label("Line", systemImage: "chevron.up").frame(maxWidth: .infinity)
+            }
+            Button { session.renderer.lineJump(1) } label: {
+                Label("Line", systemImage: "chevron.down").frame(maxWidth: .infinity)
+            }
+        }
+        .buttonStyle(.bordered)
+    }
+
+    private var settings: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Picker("Scroll", selection: $autoScroll) {
+                Text("Follow my voice").tag(false)
+                Text("Fixed speed").tag(true)
+            }
+            .pickerStyle(.segmented)
+
+            if autoScroll {
+                HStack {
+                    Text("Speed")
+                    Slider(value: $speed, in: 20...220)
+                }
+            }
+            HStack {
+                Text("Text size")
+                Slider(value: $fontSize, in: 60...180)
+            }
+            Toggle("Mirror text (for glass rigs)", isOn: $mirror)
+        }
+        .padding()
+        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func applySettings() {
+        session.renderer.fontSize = CGFloat(fontSize)
+        session.renderer.mirror = mirror
+        session.renderer.autoScroll = autoScroll
+        session.renderer.speed = CGFloat(speed)
+        session.engine.followVoice = !autoScroll
+    }
+}
+
+/// Hosts the renderer's sample buffer layer in SwiftUI.
+struct PrompterSurface: UIViewRepresentable {
+    let renderer: PrompterRenderer
+
+    func makeUIView(context: Context) -> LayerHostView {
+        LayerHostView(hosted: renderer.displayLayer)
+    }
+
+    func updateUIView(_ uiView: LayerHostView, context: Context) {}
+}
+
+final class LayerHostView: UIView {
+    private let hosted: CALayer
+
+    init(hosted: CALayer) {
+        self.hosted = hosted
+        super.init(frame: .zero)
+        backgroundColor = .black
+        layer.addSublayer(hosted)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        hosted.frame = bounds
+    }
+}

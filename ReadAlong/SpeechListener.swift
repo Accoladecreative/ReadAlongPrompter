@@ -1,0 +1,175 @@
+import AVFoundation
+import Speech
+
+/// Listens to the microphone with Apple's speech recognizer and reports the
+/// words it hears. Runs on the phone (offline) when the device supports it,
+/// restarts itself when a recognition task ends, and recovers after another
+/// app (like the Camera) interrupts the microphone.
+final class SpeechListener {
+    var onWords: (([String]) -> Void)?
+    var onState: ((String) -> Void)?
+
+    enum ListenerError: LocalizedError {
+        case noMic, noRecognizer
+        var errorDescription: String? {
+            switch self {
+            case .noMic: return "No microphone input is available."
+            case .noRecognizer: return "Speech recognition isn't available for this language on this phone."
+            }
+        }
+    }
+
+    private let audioEngine = AVAudioEngine()
+    private let recognizer: SFSpeechRecognizer?
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private let lock = NSLock()
+    private var running = false
+    private var generation = 0
+    private var observers: [NSObjectProtocol] = []
+
+    init(locale: Locale = Locale(identifier: "en-US")) {
+        recognizer = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer()
+        let nc = NotificationCenter.default
+        observers.append(nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            self?.handleInterruption(note)
+        })
+        observers.append(nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: audioEngine, queue: .main) { [weak self] _ in
+            self?.recoverAudio()
+        })
+        observers.append(nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.recoverAudio()
+        })
+    }
+
+    deinit {
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+    }
+
+    static func requestPermissions() async -> Bool {
+        let speech = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0 == .authorized) }
+        }
+        let mic = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            AVAudioApplication.requestRecordPermission { c.resume(returning: $0) }
+        }
+        return speech && mic
+    }
+
+    func start() throws {
+        guard !running else { return }
+        guard recognizer != nil else { throw ListenerError.noRecognizer }
+        let session = AVAudioSession.sharedInstance()
+        // mixWithOthers: try to share the mic and audio with other apps
+        // (Camera, TikTok, Instagram) instead of fighting them for it.
+        try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .defaultToSpeaker])
+        try session.setActive(true)
+        try startEngine()
+        running = true
+        restartTask()
+    }
+
+    func stop() {
+        guard running else { return }
+        running = false
+        generation += 1
+        task?.cancel()
+        task = nil
+        lock.lock(); request?.endAudio(); request = nil; lock.unlock()
+        audioEngine.inputNode.removeTap(onBus: 0)
+        audioEngine.stop()
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        onState?("Stopped")
+    }
+
+    // MARK: Audio
+
+    private func startEngine() throws {
+        let input = audioEngine.inputNode
+        input.removeTap(onBus: 0)
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else { throw ListenerError.noMic }
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+            self?.append(buffer)
+        }
+        audioEngine.prepare()
+        try audioEngine.start()
+    }
+
+    private func append(_ buffer: AVAudioPCMBuffer) {
+        lock.lock()
+        let r = request
+        lock.unlock()
+        r?.append(buffer)
+    }
+
+    private func handleInterruption(_ note: Notification) {
+        guard running,
+              let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        if type == .began {
+            onState?("Mic taken by another app")
+        } else {
+            recoverAudio()
+        }
+    }
+
+    /// Bring the mic back after an interruption or route change. Keeps
+    /// retrying while the prompter is open.
+    private func recoverAudio() {
+        guard running else { return }
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+            if !audioEngine.isRunning { try startEngine() }
+            restartTask()
+        } catch {
+            onState?("Waiting for mic…")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                self?.recoverAudio()
+            }
+        }
+    }
+
+    // MARK: Recognition
+
+    private func restartTask() {
+        guard running, let recognizer else { return }
+        generation += 1
+        let gen = generation
+        task?.cancel()
+
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.shouldReportPartialResults = true
+        req.taskHint = .dictation
+        req.addsPunctuation = false
+        let offline = recognizer.supportsOnDeviceRecognition
+        if offline { req.requiresOnDeviceRecognition = true }
+
+        lock.lock()
+        let old = request
+        request = req
+        lock.unlock()
+        old?.endAudio()
+
+        task = recognizer.recognitionTask(with: req) { [weak self] result, error in
+            DispatchQueue.main.async {
+                guard let self, self.running, gen == self.generation else { return }
+                if let result {
+                    self.onWords?(result.bestTranscription.segments.map { $0.substring })
+                    if result.isFinal { self.scheduleRestart(); return }
+                }
+                if error != nil { self.scheduleRestart() }
+            }
+        }
+        onState?(offline ? "Listening (offline)" : "Listening")
+    }
+
+    private func scheduleRestart() {
+        generation += 1          // ignore anything else the old task reports
+        let gen = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self, self.running, gen == self.generation else { return }
+            self.restartTask()
+        }
+    }
+}
