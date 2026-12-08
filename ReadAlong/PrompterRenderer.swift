@@ -393,8 +393,11 @@ final class PrompterRenderer: NSObject {
 extension PrompterRenderer: AVPictureInPictureSampleBufferPlaybackDelegate {
     /// The play/pause button on the floating window pauses and resumes following.
     func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, setPlaying playing: Bool) {
-        dlog("PIP play button: \(playing ? "play" : "pause")")
-        engine.isPaused = !playing
+        // iOS sends "pause" by itself when the Camera opens. Ignore pauses
+        // from the floating window so following never stops behind your back;
+        // pause from inside the app instead. "Play" still resumes.
+        dlog("PIP play button: \(playing ? "play" : "pause (ignored)")")
+        if playing { engine.isPaused = false }
         pictureInPictureController.invalidatePlaybackState()
     }
 
