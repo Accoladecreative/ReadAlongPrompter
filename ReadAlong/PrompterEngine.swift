@@ -74,40 +74,52 @@ final class PrompterEngine {
 
     /// Looks at the last few words heard and finds the spot in the script
     /// (near where we are) that best explains them. Only moves forward.
+    @ObservationIgnored private var lastHeardLog = Date.distantPast
+
     private func align(_ heard: [String]) {
         let tail = Array(heard.suffix(8))
         guard let lastWord = tail.last else { return }
+
+        if Date().timeIntervalSince(lastHeardLog) > 2 {
+            lastHeardLog = Date()
+            let expected = norm[min(current, norm.count - 1)..<min(current + 5, norm.count)].joined(separator: " ")
+            dlog("HEARD: \(tail.suffix(6).joined(separator: " "))  |  EXPECT: \(expected)")
+        }
+
         let lo = max(0, current - 3)
-        let hi = min(norm.count - 1, current + 30)
+        let hi = min(norm.count - 1, current + 40)
         guard lo <= hi else { return }
 
         var best = -1
-        var bestScore = 0.0
+        var bestScore = -Double.infinity
         for j in lo...hi {
             // The newest word heard has to land on this script word.
             guard Self.similar(lastWord, norm[j]) else { continue }
-            var score = 0.0
-            var si = j
-            var t = tail.count - 1
-            while t >= 0 && si >= 0 {
+            // Walk back from the end. Stop at the first two misses in a row,
+            // so old misheard words can't cancel a good match.
+            var matches = 1.0
+            var misses = 0
+            var si = j - 1
+            var t = tail.count - 2
+            while t >= 0 && si >= 0 && misses < 2 {
                 if Self.similar(tail[t], norm[si]) {
-                    score += 1; si -= 1
+                    matches += 1; si -= 1; misses = 0
                 } else if si > 0 && Self.similar(tail[t], norm[si - 1]) {
-                    score += 0.6; si -= 2          // speaker skipped a word
+                    matches += 0.7; si -= 2; misses = 0      // speaker skipped a word
                 } else {
-                    score -= 0.25                   // misheard word or filler
+                    misses += 1                              // misheard word or filler
                 }
                 t -= 1
             }
-            score -= Double(abs(j + 1 - current)) * 0.03   // prefer staying close
+            let score = matches - Double(abs(j + 1 - current)) * 0.02   // prefer staying close
             if score > bestScore { bestScore = score; best = j }
         }
 
         guard best >= 0 else { return }
         let jump = best + 1 - current
         guard jump > 0 else { return }
-        // Small steps need little evidence; big jumps need several matching words.
-        let needed = jump <= 4 ? 0.7 : 2.2
+        // Small steps need one word; bigger jumps need a run of matching words.
+        let needed: Double = jump <= 3 ? 0.9 : (jump <= 8 ? 1.6 : 2.5)
         if bestScore >= needed {
             current = best + 1
         }
