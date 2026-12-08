@@ -107,7 +107,10 @@ final class SpeechListener {
             guard let self, self.running else { return }
             let loud = self.recentPeak > 0.15
             self.recentPeak = 0
-            guard loud, Date().timeIntervalSince(self.lastResultTime) > 2.5 else { return }
+            // Be patient: the recognizer needs a few seconds to warm up after
+            // each restart, and restarting too often means it never hears anything.
+            let wait = min(6.0 + Double(self.stallCount) * 4.0, 20.0)
+            guard loud, Date().timeIntervalSince(self.lastResultTime) > wait else { return }
             self.stallCount += 1
             dlog("SPEECH frozen, restarting recognizer (\(self.stallCount))")
             if !self.audioEngine.isRunning { try? self.startEngine() }
