@@ -38,6 +38,11 @@ final class PrompterRenderer: NSObject {
     private var timer: DispatchSourceTimer?
     private var pool: CVPixelBufferPool?
     private var possibleObservation: NSKeyValueObservation?
+    private var layerFailed = false
+    private var okFrames = 0
+    private var busyFrames = 0
+    private var failedFrames = 0
+    private var lastStats = Date()
 
     init(engine: PrompterEngine) {
         self.engine = engine
@@ -49,6 +54,25 @@ final class PrompterRenderer: NSObject {
         storage.addLayoutManager(layoutManager)
         displayLayer.videoGravity = .resizeAspect
         displayLayer.backgroundColor = UIColor.black.cgColor
+
+        // A running clock for the layer. PiP behaves better with one.
+        var timebase: CMTimebase?
+        CMTimebaseCreateWithSourceClock(allocator: kCFAllocatorDefault,
+                                        sourceClock: CMClockGetHostTimeClock(),
+                                        timebaseOut: &timebase)
+        if let timebase {
+            CMTimebaseSetTime(timebase, time: CMClockGetTime(CMClockGetHostTimeClock()))
+            CMTimebaseSetRate(timebase, rate: 1)
+            displayLayer.controlTimebase = timebase
+        }
+
+        let nc = NotificationCenter.default
+        nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            dlog("APP background (pip active: \(self?.pipController?.isPictureInPictureActive ?? false))")
+        }
+        nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
+            dlog("APP foreground")
+        }
     }
 
     // MARK: Lifecycle
@@ -65,6 +89,7 @@ final class PrompterRenderer: NSObject {
             pip.canStartPictureInPictureAutomaticallyFromInline = true
             possibleObservation = pip.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] controller, _ in
                 let possible = controller.isPictureInPicturePossible
+                dlog("PIP possible: \(possible)")
                 DispatchQueue.main.async { self?.onPossibleChange?(possible) }
             }
             pipController = pip
@@ -257,8 +282,39 @@ final class PrompterRenderer: NSObject {
 
         if let sb = makeSampleBuffer(pb) {
             let renderer = displayLayer.sampleBufferRenderer
-            if renderer.status == .failed { renderer.flush() }
-            if renderer.isReadyForMoreMediaData { renderer.enqueue(sb) }
+            if renderer.status == .failed {
+                failedFrames += 1
+                if !layerFailed {
+                    layerFailed = true
+                    let err = renderer.error as NSError?
+                    dlog("LAYER failed: \(err?.domain ?? "?") \(err?.code ?? 0) \(err?.localizedDescription ?? "")")
+                }
+                // Keep the last image on screen, just clear the queue.
+                renderer.flush()
+            } else if layerFailed {
+                layerFailed = false
+                dlog("LAYER recovered")
+            }
+            if renderer.isReadyForMoreMediaData {
+                renderer.enqueue(sb)
+                okFrames += 1
+            } else {
+                busyFrames += 1
+            }
+        }
+
+        let now = Date()
+        if now.timeIntervalSince(lastStats) >= 5 {
+            lastStats = now
+            let state: String
+            switch UIApplication.shared.applicationState {
+            case .active: state = "active"
+            case .inactive: state = "inactive"
+            case .background: state = "background"
+            @unknown default: state = "unknown"
+            }
+            dlog("FRAMES last 5s: ok \(okFrames), busy \(busyFrames), failed \(failedFrames), app \(state), pip \(pipController?.isPictureInPictureActive ?? false), word \(engine.current)")
+            okFrames = 0; busyFrames = 0; failedFrames = 0
         }
     }
 
@@ -313,6 +369,7 @@ final class PrompterRenderer: NSObject {
 extension PrompterRenderer: AVPictureInPictureSampleBufferPlaybackDelegate {
     /// The play/pause button on the floating window pauses and resumes following.
     func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, setPlaying playing: Bool) {
+        dlog("PIP play button: \(playing ? "play" : "pause")")
         engine.isPaused = !playing
         pictureInPictureController.invalidatePlaybackState()
     }
@@ -338,21 +395,34 @@ extension PrompterRenderer: AVPictureInPictureSampleBufferPlaybackDelegate {
 }
 
 extension PrompterRenderer: AVPictureInPictureControllerDelegate {
+    func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        dlog("PIP will start")
+    }
+
     func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        dlog("PIP started")
         onActiveChange?(true)
     }
 
+    func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        dlog("PIP will stop")
+    }
+
     func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        dlog("PIP stopped")
         onActiveChange?(false)
     }
 
     func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
                                     failedToStartPictureInPictureWithError error: Error) {
+        let e = error as NSError
+        dlog("PIP failed to start: \(e.domain) \(e.code) \(e.localizedDescription)")
         onError?("Couldn't float the prompter: \(error.localizedDescription)")
     }
 
     func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
                                     restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        dlog("PIP restore app requested")
         completionHandler(true)
     }
 }

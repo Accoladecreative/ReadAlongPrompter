@@ -26,6 +26,7 @@ final class PrompterSession {
 
     @MainActor
     func begin() async {
+        dlog("PROMPTER opened, \(engine.wordCount) words")
         renderer.start()
         let allowed = await SpeechListener.requestPermissions()
         guard allowed else {
@@ -51,7 +52,9 @@ final class PrompterSession {
 
 struct PrompterView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var session: PrompterSession
+    @State private var showLog = false
 
     @AppStorage("fontSize") private var fontSize: Double = 110
     @AppStorage("mirror") private var mirror = false
@@ -87,7 +90,11 @@ struct PrompterView: View {
                         dismiss()
                     }
                 }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Log") { showLog = true }
+                }
             }
+            .sheet(isPresented: $showLog) { LogView() }
         }
         .preferredColorScheme(.dark)
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
@@ -99,6 +106,7 @@ struct PrompterView: View {
             applySettings()
             await session.begin()
         }
+        .onChange(of: scenePhase) { dlog("SCENE \(String(describing: scenePhase))") }
         .onChange(of: fontSize) { applySettings() }
         .onChange(of: mirror) { applySettings() }
         .onChange(of: autoScroll) { applySettings() }
@@ -248,5 +256,41 @@ final class LayerHostView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         hosted.frame = bounds
+    }
+}
+
+/// Shows the diagnostics log with a Copy button, so it can be pasted to Claude.
+struct LogView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var copied = false
+    private let log = DebugLog.shared
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                Text(log.lines.isEmpty ? "No events yet." : log.text)
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
+            }
+            .navigationTitle("Diagnostics")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Clear") { log.clear() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(copied ? "Copied" : "Copy") {
+                        UIPasteboard.general.string = log.text
+                        copied = true
+                    }
+                    .bold()
+                }
+                ToolbarItem(placement: .bottomBar) {
+                    Button("Close") { dismiss() }
+                }
+            }
+        }
     }
 }

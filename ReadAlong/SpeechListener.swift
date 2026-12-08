@@ -27,6 +27,8 @@ final class SpeechListener {
     private var running = false
     private var generation = 0
     private var observers: [NSObjectProtocol] = []
+    private var lastError = ""
+    private var lastErrorTime = Date.distantPast
 
     init(locale: Locale = Locale(identifier: "en-US")) {
         recognizer = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer()
@@ -35,9 +37,11 @@ final class SpeechListener {
             self?.handleInterruption(note)
         })
         observers.append(nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: audioEngine, queue: .main) { [weak self] _ in
+            dlog("MIC engine configuration changed")
             self?.recoverAudio()
         })
         observers.append(nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+            dlog("MIC media services reset")
             self?.recoverAudio()
         })
     }
@@ -66,6 +70,7 @@ final class SpeechListener {
         try session.setActive(true)
         try startEngine()
         running = true
+        dlog("MIC started, offline recognition: \(recognizer?.supportsOnDeviceRecognition ?? false)")
         restartTask()
     }
 
@@ -107,6 +112,9 @@ final class SpeechListener {
         guard running,
               let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        let reason = (note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt).map(String.init) ?? "none"
+        let options = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt).map(String.init) ?? "none"
+        dlog("MIC interruption \(type == .began ? "BEGAN" : "ENDED") reason \(reason) options \(options)")
         if type == .began {
             onState?("Mic taken by another app")
         } else {
@@ -121,8 +129,10 @@ final class SpeechListener {
         do {
             try AVAudioSession.sharedInstance().setActive(true)
             if !audioEngine.isRunning { try startEngine() }
+            dlog("MIC recovered, engine running: \(audioEngine.isRunning)")
             restartTask()
         } catch {
+            dlog("MIC recover failed: \((error as NSError).code) \(error.localizedDescription)")
             onState?("Waiting for mic…")
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                 self?.recoverAudio()
@@ -158,7 +168,16 @@ final class SpeechListener {
                     self.onWords?(result.bestTranscription.segments.map { $0.substring })
                     if result.isFinal { self.scheduleRestart(); return }
                 }
-                if error != nil { self.scheduleRestart() }
+                if let error {
+                    let e = error as NSError
+                    let msg = "SPEECH error \(e.domain) \(e.code) \(e.localizedDescription)"
+                    if msg != self.lastError || Date().timeIntervalSince(self.lastErrorTime) > 10 {
+                        dlog(msg)
+                        self.lastError = msg
+                        self.lastErrorTime = Date()
+                    }
+                    self.scheduleRestart()
+                }
             }
         }
         onState?(offline ? "Listening (offline)" : "Listening")
