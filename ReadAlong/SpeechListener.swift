@@ -49,6 +49,17 @@ final class SpeechListener {
             dlog("MIC engine configuration changed")
             self?.recoverAudio()
         })
+        for name in [UIApplication.didEnterBackgroundNotification, UIApplication.didBecomeActiveNotification] {
+            observers.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                guard let self, self.running else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                    guard let self, self.running else { return }
+                    dlog("SPEECH restart after app switch")
+                    if !self.audioEngine.isRunning { try? self.startEngine() }
+                    self.restartTask()
+                }
+            })
+        }
         observers.append(nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
             dlog("MIC media services reset")
             self?.recoverAudio()
@@ -96,15 +107,9 @@ final class SpeechListener {
             guard let self, self.running else { return }
             let loud = self.recentPeak > 0.15
             self.recentPeak = 0
-            guard loud, Date().timeIntervalSince(self.lastResultTime) > 3 else { return }
+            guard loud, Date().timeIntervalSince(self.lastResultTime) > 2.5 else { return }
             self.stallCount += 1
-            if self.stallCount >= 2 {
-                self.useOnDevice.toggle()
-                self.stallCount = 0
-                dlog("SPEECH frozen again, switching to \(self.useOnDevice ? "offline" : "online") recognition")
-            } else {
-                dlog("SPEECH frozen, restarting recognizer")
-            }
+            dlog("SPEECH frozen, restarting recognizer (\(self.stallCount))")
             if !self.audioEngine.isRunning { try? self.startEngine() }
             self.restartTask()
         }
