@@ -39,6 +39,7 @@ final class PrompterRenderer: NSObject {
     private var pool: CVPixelBufferPool?
     private var possibleObservation: NSKeyValueObservation?
     private var layerFailed = false
+    private var appObservers: [NSObjectProtocol] = []
     private var okFrames = 0
     private var busyFrames = 0
     private var failedFrames = 0
@@ -67,12 +68,12 @@ final class PrompterRenderer: NSObject {
         }
 
         let nc = NotificationCenter.default
-        nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+        appObservers.append(nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             dlog("APP background (pip active: \(self?.pipController?.isPictureInPictureActive ?? false))")
-        }
-        nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
+        })
+        appObservers.append(nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
             dlog("APP foreground")
-        }
+        })
     }
 
     // MARK: Lifecycle
@@ -111,6 +112,11 @@ final class PrompterRenderer: NSObject {
         if pipController?.isPictureInPictureActive == true {
             pipController?.stopPictureInPicture()
         }
+        pipController?.canStartPictureInPictureAutomaticallyFromInline = false
+        possibleObservation = nil
+        pipController = nil
+        appObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        appObservers.removeAll()
     }
 
     func togglePiP() {
@@ -276,6 +282,24 @@ final class PrompterRenderer: NSObject {
             let glyphs = layoutManager.glyphRange(forBoundingRect: visible, in: container)
             layoutManager.drawBackground(forGlyphRange: glyphs, at: origin)
             layoutManager.drawGlyphs(forGlyphRange: glyphs, at: origin)
+
+            if engine.isPaused {
+                if mirror {     // undo the mirror for the banner
+                    ctx.scaleBy(x: -1, y: 1)
+                    ctx.translateBy(x: -Self.frameSize.width, y: 0)
+                }
+                let bar = CGRect(x: 0, y: Self.frameSize.height - 150, width: Self.frameSize.width, height: 150)
+                ctx.setFillColor(UIColor.systemRed.withAlphaComponent(0.9).cgColor)
+                ctx.fill(bar)
+                let style = NSMutableParagraphStyle()
+                style.alignment = .center
+                let label = NSAttributedString(string: "PAUSED · tap the window, then ▶︎", attributes: [
+                    .font: UIFont.systemFont(ofSize: 64, weight: .heavy),
+                    .foregroundColor: UIColor.white,
+                    .paragraphStyle: style
+                ])
+                label.draw(in: bar.insetBy(dx: 20, dy: 38))
+            }
             UIGraphicsPopContext()
         }
         CVPixelBufferUnlockBaseAddress(pb, [])
