@@ -1,5 +1,6 @@
 import AVFoundation
 import Speech
+import UIKit
 
 /// Listens to the microphone with Apple's speech recognizer and reports the
 /// words it hears. Runs on the phone (offline) when the device supports it,
@@ -28,6 +29,9 @@ final class SpeechListener {
     private var generation = 0
     private var observers: [NSObjectProtocol] = []
     private var lastError = ""
+    private var peak: Float = 0
+    private var lastLevelLog = Date()
+    private var resultCount = 0
     private var lastErrorTime = Date.distantPast
 
     init(locale: Locale = Locale(identifier: "en-US")) {
@@ -106,6 +110,24 @@ final class SpeechListener {
         let r = request
         lock.unlock()
         r?.append(buffer)
+
+        // Diagnostics: loudest sample every 5 seconds, to tell "mic is silent"
+        // apart from "recognizer stopped".
+        if let data = buffer.floatChannelData?[0] {
+            for i in 0..<Int(buffer.frameLength) { peak = max(peak, abs(data[i])) }
+        }
+        let now = Date()
+        if now.timeIntervalSince(lastLevelLog) >= 5 {
+            lastLevelLog = now
+            let p = peak
+            peak = 0
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let bg = UIApplication.shared.applicationState == .background
+                dlog("MIC level \(String(format: "%.3f", p)) results \(self.resultCount) (\(bg ? "background" : "foreground"))")
+                self.resultCount = 0
+            }
+        }
     }
 
     private func handleInterruption(_ note: Notification) {
@@ -165,6 +187,7 @@ final class SpeechListener {
             DispatchQueue.main.async {
                 guard let self, self.running, gen == self.generation else { return }
                 if let result {
+                    self.resultCount += 1
                     self.onWords?(result.bestTranscription.segments.map { $0.substring })
                     if result.isFinal { self.scheduleRestart(); return }
                 }
