@@ -32,6 +32,11 @@ final class SpeechListener {
     private var peak: Float = 0
     private var lastLevelLog = Date()
     private var resultCount = 0
+    private var recentPeak: Float = 0
+    private var lastResultTime = Date()
+    private var stallCount = 0
+    private var useOnDevice = true
+    private var watchdog: DispatchSourceTimer?
     private var lastErrorTime = Date.distantPast
 
     init(locale: Locale = Locale(identifier: "en-US")) {
@@ -76,11 +81,42 @@ final class SpeechListener {
         running = true
         dlog("MIC started, offline recognition: \(recognizer?.supportsOnDeviceRecognition ?? false)")
         restartTask()
+        startWatchdog()
+    }
+
+    /// The recognizer can freeze without any error (seen when the Camera app
+    /// starts recording). If the mic hears speech but no words arrive for a
+    /// few seconds, restart it; after two freezes in a row, flip between
+    /// offline and online recognition.
+    private func startWatchdog() {
+        watchdog?.cancel()
+        let t = DispatchSource.makeTimerSource(queue: .main)
+        t.schedule(deadline: .now() + 1.5, repeating: 1.5)
+        t.setEventHandler { [weak self] in
+            guard let self, self.running else { return }
+            let loud = self.recentPeak > 0.15
+            self.recentPeak = 0
+            guard loud, Date().timeIntervalSince(self.lastResultTime) > 3 else { return }
+            self.stallCount += 1
+            if self.stallCount >= 2 {
+                self.useOnDevice.toggle()
+                self.stallCount = 0
+                dlog("SPEECH frozen again, switching to \(self.useOnDevice ? "offline" : "online") recognition")
+            } else {
+                dlog("SPEECH frozen, restarting recognizer")
+            }
+            if !self.audioEngine.isRunning { try? self.startEngine() }
+            self.restartTask()
+        }
+        t.resume()
+        watchdog = t
     }
 
     func stop() {
         guard running else { return }
         running = false
+        watchdog?.cancel()
+        watchdog = nil
         generation += 1
         task?.cancel()
         task = nil
@@ -115,6 +151,7 @@ final class SpeechListener {
         // apart from "recognizer stopped".
         if let data = buffer.floatChannelData?[0] {
             for i in 0..<Int(buffer.frameLength) { peak = max(peak, abs(data[i])) }
+            recentPeak = max(recentPeak, peak)
         }
         let now = Date()
         if now.timeIntervalSince(lastLevelLog) >= 5 {
@@ -175,7 +212,8 @@ final class SpeechListener {
         req.taskHint = .dictation
         req.addsPunctuation = false
         let offline = recognizer.supportsOnDeviceRecognition
-        if offline { req.requiresOnDeviceRecognition = true }
+        if offline && useOnDevice { req.requiresOnDeviceRecognition = true }
+        lastResultTime = Date()
 
         lock.lock()
         let old = request
@@ -188,6 +226,8 @@ final class SpeechListener {
                 guard let self, self.running, gen == self.generation else { return }
                 if let result {
                     self.resultCount += 1
+                    self.lastResultTime = Date()
+                    self.stallCount = 0
                     self.onWords?(result.bestTranscription.segments.map { $0.substring })
                     if result.isFinal { self.scheduleRestart(); return }
                 }
@@ -203,7 +243,7 @@ final class SpeechListener {
                 }
             }
         }
-        onState?(offline ? "Listening (offline)" : "Listening")
+        onState?(offline && useOnDevice ? "Listening (offline)" : "Listening")
     }
 
     private func scheduleRestart() {
