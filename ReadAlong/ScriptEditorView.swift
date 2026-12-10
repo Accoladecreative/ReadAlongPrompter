@@ -2,6 +2,7 @@ import SwiftUI
 import SwiftData
 
 struct ScriptEditorView: View {
+    @Environment(\.modelContext) private var context
     @Bindable var script: Script
     @State private var showPrompter = false
 
@@ -28,6 +29,15 @@ struct ScriptEditorView: View {
                     }
                 }
         }
+        .onDisappear {
+            // No empty records: drop a script with no text, and give a
+            // script with no title one from its first words.
+            if script.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                context.delete(script)
+            } else if script.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                script.title = Script.autoTitle(from: script.body)
+            }
+        }
         .onChange(of: script.body) { script.updatedAt = Date() }
         .onChange(of: script.title) { script.updatedAt = Date() }
         .navigationBarTitleDisplayMode(.inline)
@@ -44,7 +54,7 @@ struct ScriptEditorView: View {
             }
         }
         .fullScreenCover(isPresented: $showPrompter) {
-            PrompterView(text: script.body)
+            PrompterView(script: script)
         }
     }
 }

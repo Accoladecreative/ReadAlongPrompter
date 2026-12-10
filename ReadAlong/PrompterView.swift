@@ -55,14 +55,26 @@ struct PrompterView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var session: PrompterSession
     @State private var showLog = false
+    let script: Script
 
     @AppStorage("fontSize") private var fontSize: Double = 110
     @AppStorage("mirror") private var mirror = false
     @AppStorage("autoScroll") private var autoScroll = false
     @AppStorage("speed") private var speed: Double = 70
 
-    init(text: String) {
-        _session = State(initialValue: PrompterSession(text: text))
+    init(script: Script) {
+        self.script = script
+        _session = State(initialValue: PrompterSession(text: script.body))
+    }
+
+    /// Adds this session's words read and repeated to the script.
+    private func saveStats() {
+        let stats = session.engine.takeStats()
+        guard stats.read + stats.repeated > 0 else { return }
+        script.wordsRead += stats.read
+        script.wordsRepeated += stats.repeated
+        script.sessions += 1
+        script.lastPromptedAt = Date()
     }
 
     var body: some View {
@@ -86,6 +98,7 @@ struct PrompterView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Done") {
+                        saveStats()
                         session.end()
                         dismiss()
                     }
@@ -99,6 +112,7 @@ struct PrompterView: View {
         .preferredColorScheme(.dark)
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
         .onDisappear {
+            saveStats()
             session.end()
             UIApplication.shared.isIdleTimerDisabled = false
         }
@@ -149,7 +163,7 @@ struct PrompterView: View {
             Text(session.engine.isPaused ? "Paused" : session.status)
                 .font(.subheadline)
             Spacer()
-            Text("\(min(session.engine.current, session.engine.wordCount)) / \(session.engine.wordCount) words")
+            Text("Read \(session.engine.wordsRead) · repeated \(session.engine.wordsRepeated)")
                 .font(.subheadline.monospacedDigit())
                 .foregroundStyle(.secondary)
         }

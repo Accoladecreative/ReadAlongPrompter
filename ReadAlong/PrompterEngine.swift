@@ -14,7 +14,16 @@ final class PrompterEngine {
     private(set) var version = 0
 
     /// Index of the next word to say. Equal to word count once finished.
-    var current = 0
+    var current = 0 {
+        didSet { trackProgress(from: oldValue) }
+    }
+
+    /// Session stats: words read for the first time, and words read again
+    /// after going back. Jumps (taps, line buttons) don't count as reading.
+    private(set) var wordsRead = 0
+    private(set) var wordsRepeated = 0
+    @ObservationIgnored private var furthest = 0
+    @ObservationIgnored private var isJumping = false
     var isPaused = false
     /// False in fixed speed mode: speech is still captured (it keeps the app
     /// alive in the background) but is not used to move the text.
@@ -52,12 +61,38 @@ final class PrompterEngine {
         displayText = out
         wordRanges = ranges
         norm = norms
+        isJumping = true
         current = 0
+        isJumping = false
+        furthest = 0
+        wordsRead = 0
+        wordsRepeated = 0
         version += 1
     }
 
     func jump(to index: Int) {
+        isJumping = true
         current = min(max(index, 0), wordRanges.count)
+        isJumping = false
+    }
+
+    /// Returns this session's stats and resets them, so they're saved once.
+    func takeStats() -> (read: Int, repeated: Int) {
+        defer { wordsRead = 0; wordsRepeated = 0 }
+        return (wordsRead, wordsRepeated)
+    }
+
+    private func trackProgress(from old: Int) {
+        guard !isJumping else {
+            // Skipping ahead isn't reading; just remember how far we've been.
+            furthest = max(furthest, current)
+            return
+        }
+        guard current > old else { return }
+        let fresh = max(0, current - max(old, furthest))
+        wordsRead += fresh
+        wordsRepeated += (current - old) - fresh
+        furthest = max(furthest, current)
     }
 
     /// Called with the full transcript of the current recognition task.
