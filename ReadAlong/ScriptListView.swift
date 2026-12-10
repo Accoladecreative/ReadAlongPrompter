@@ -76,7 +76,7 @@ struct ScriptListView: View {
                         ContentUnavailableView(
                             "No scripts yet",
                             systemImage: "text.alignleft",
-                            description: Text("Tap + to write your first script.")
+                            description: Text("Tap the + button to write your first script.")
                         )
                     } else {
                         ContentUnavailableView("No scripts tagged \(tagFilter)", systemImage: "tag")
@@ -103,9 +103,21 @@ struct ScriptListView: View {
                         Image(systemName: "arrow.up.arrow.down")
                     }
                     .accessibilityLabel("Sort")
-                    Button { showNew = true } label: { Image(systemName: "plus") }
-                        .accessibilityLabel("New script")
                 }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                // Floating "new script" button.
+                Button { showNew = true } label: {
+                    Image(systemName: "plus")
+                        .font(.title2.weight(.bold))
+                        .foregroundStyle(.black)
+                        .frame(width: 60, height: 60)
+                        .background(Color.yellow, in: Circle())
+                        .shadow(color: .black.opacity(0.4), radius: 8, y: 4)
+                }
+                .accessibilityLabel("New script")
+                .padding(.trailing, 20)
+                .padding(.bottom, 24)
             }
             .sheet(isPresented: $showNew) {
                 NewScriptView(initialTags: tagFilter.isEmpty ? [] : [tagFilter]) { script in path.append(script) }
