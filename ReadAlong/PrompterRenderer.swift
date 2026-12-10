@@ -11,6 +11,12 @@ final class PrompterRenderer: NSObject {
     // Settings (set from the prompter screen)
     var fontSize: CGFloat = 110 { didSet { if oldValue != fontSize { needsRebuild = true } } }
     var mirror = false
+    var highlightColor: UIColor = .systemYellow {
+        didSet { if oldValue != highlightColor { needsRebuild = true } }
+    }
+    var font: PrompterFont = .standard {
+        didSet { if oldValue != font { needsRebuild = true } }
+    }
     var autoScroll = false
     /// Fixed speed mode, in frame pixels per second.
     var speed: CGFloat = 70
@@ -228,7 +234,7 @@ final class PrompterRenderer: NSObject {
         para.lineHeightMultiple = 1.05
         para.paragraphSpacing = fontSize * 0.5
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: fontSize, weight: .bold),
+            .font: font.uiFont(size: fontSize),
             .foregroundColor: UIColor.white,
             .paragraphStyle: para
         ]
@@ -255,7 +261,7 @@ final class PrompterRenderer: NSObject {
         }
         if cur < ranges.count {
             storage.addAttribute(.foregroundColor, value: UIColor.black, range: ranges[cur])
-            storage.addAttribute(.backgroundColor, value: UIColor.systemYellow, range: ranges[cur])
+            storage.addAttribute(.backgroundColor, value: highlightColor, range: ranges[cur])
         }
         storage.endEditing()
     }
@@ -282,7 +288,7 @@ final class PrompterRenderer: NSObject {
             ctx.fill(CGRect(origin: .zero, size: Self.frameSize))
 
             // Small yellow marker on the reading line.
-            ctx.setFillColor(UIColor.systemYellow.cgColor)
+            ctx.setFillColor(highlightColor.cgColor)
             ctx.fill(CGRect(x: 12, y: Self.frameSize.height * readLine + fontSize * 0.15,
                             width: 12, height: fontSize * 0.8))
 

@@ -22,6 +22,10 @@ final class PrompterEngine {
     /// after going back. Jumps (taps, line buttons) don't count as reading.
     private(set) var wordsRead = 0
     private(set) var wordsRepeated = 0
+    /// Recent reading steps (time, words) for the live pace.
+    private(set) var recentSteps: [(Date, Int)] = []
+    @ObservationIgnored private var firstReadAt: Date?
+    @ObservationIgnored private var lastReadAt: Date?
     @ObservationIgnored private var furthest = 0
     @ObservationIgnored private var isJumping = false
     var isPaused = false
@@ -67,6 +71,9 @@ final class PrompterEngine {
         furthest = 0
         wordsRead = 0
         wordsRepeated = 0
+        recentSteps = []
+        firstReadAt = nil
+        lastReadAt = nil
         version += 1
     }
 
@@ -76,10 +83,22 @@ final class PrompterEngine {
         isJumping = false
     }
 
+    /// Words per minute over the last 20 seconds; nil when you're not talking.
+    var liveWPM: Int? {
+        guard let last = recentSteps.last, Date().timeIntervalSince(last.0) < 6 else { return nil }
+        let words = recentSteps.reduce(0) { $0 + $1.1 }
+        let span = max(5, last.0.timeIntervalSince(recentSteps[0].0))
+        return Int(Double(words) / span * 60)
+    }
+
     /// Returns this session's stats and resets them, so they're saved once.
-    func takeStats() -> (read: Int, repeated: Int) {
-        defer { wordsRead = 0; wordsRepeated = 0 }
-        return (wordsRead, wordsRepeated)
+    func takeStats() -> (read: Int, repeated: Int, duration: Double) {
+        let duration = (firstReadAt.flatMap { first in lastReadAt.map { $0.timeIntervalSince(first) } }) ?? 0
+        defer {
+            wordsRead = 0; wordsRepeated = 0
+            recentSteps = []; firstReadAt = nil; lastReadAt = nil
+        }
+        return (wordsRead, wordsRepeated, duration)
     }
 
     private func trackProgress(from old: Int) {
@@ -93,6 +112,12 @@ final class PrompterEngine {
         wordsRead += fresh
         wordsRepeated += (current - old) - fresh
         furthest = max(furthest, current)
+
+        let now = Date()
+        if firstReadAt == nil { firstReadAt = now }
+        lastReadAt = now
+        recentSteps.append((now, current - old))
+        recentSteps.removeAll { now.timeIntervalSince($0.0) > 20 }
     }
 
     /// Called with the full transcript of the current recognition task.

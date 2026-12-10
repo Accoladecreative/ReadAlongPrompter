@@ -5,6 +5,7 @@ struct ScriptEditorView: View {
     @Environment(\.modelContext) private var context
     @Bindable var script: Script
     @State private var showPrompter = false
+    @State private var showHistory = false
 
     private var isEmpty: Bool {
         script.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -16,6 +17,8 @@ struct ScriptEditorView: View {
                 .font(.title2.bold())
                 .padding(.horizontal)
                 .padding(.top, 8)
+            TagEditor(tags: $script.tags)
+                .padding(.vertical, 6)
             TextEditor(text: $script.body)
                 .font(.body)
                 .padding(.horizontal, 12)
@@ -43,6 +46,10 @@ struct ScriptEditorView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
+                Button { showHistory = true } label: { Image(systemName: "clock.arrow.circlepath") }
+                    .accessibilityLabel("History")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     showPrompter = true
                 } label: {
@@ -53,6 +60,7 @@ struct ScriptEditorView: View {
                 .disabled(isEmpty)
             }
         }
+        .sheet(isPresented: $showHistory) { HistoryView(script: script) }
         .fullScreenCover(isPresented: $showPrompter) {
             PrompterView(script: script)
         }

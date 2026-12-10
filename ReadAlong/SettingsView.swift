@@ -12,6 +12,8 @@ struct SettingsView: View {
     @AppStorage("autoScroll") private var autoScroll = false
     @AppStorage("speed") private var speed: Double = 70
 
+    @AppStorage("highlight") private var highlight = HighlightColor.yellow.rawValue
+    @AppStorage("font") private var font = PrompterFont.standard.rawValue
     @State private var confirmReset = false
 
     private var totalRead: Int { scripts.reduce(0) { $0 + $1.wordsRead } }
@@ -47,6 +49,28 @@ struct SettingsView: View {
                     Text("Prompter")
                 } footer: {
                     Text("Repeated words are words you read again after going back, for example after tapping an earlier word or Line up for a retake.")
+                }
+
+                Section("Look") {
+                    Picker("Highlight colour", selection: $highlight) {
+                        ForEach(HighlightColor.allCases) { c in
+                            Label { Text(c.label) } icon: {
+                                Image(systemName: "circle.fill").foregroundStyle(c.color)
+                            }
+                            .tag(c.rawValue)
+                        }
+                    }
+                    Picker("Font", selection: $font) {
+                        ForEach(PrompterFont.allCases) { f in
+                            Text(f.label).tag(f.rawValue)
+                        }
+                    }
+                    Text("The quick brown fox")
+                        .font(Font((PrompterFont(rawValue: font) ?? .standard).uiFont(size: 24) as CTFont))
+                        .padding(.vertical, 4)
+                        .padding(.horizontal, 6)
+                        .background((HighlightColor(rawValue: highlight) ?? .yellow).color, in: RoundedRectangle(cornerRadius: 6))
+                        .foregroundStyle(.black)
                 }
 
                 Section {

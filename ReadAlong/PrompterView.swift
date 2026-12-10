@@ -55,6 +55,9 @@ struct PrompterView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var session: PrompterSession
     @State private var showLog = false
+    @Environment(\.modelContext) private var context
+    @AppStorage("highlight") private var highlight = HighlightColor.yellow.rawValue
+    @AppStorage("font") private var font = PrompterFont.standard.rawValue
     let script: Script
 
     @AppStorage("fontSize") private var fontSize: Double = 110
@@ -67,7 +70,7 @@ struct PrompterView: View {
         _session = State(initialValue: PrompterSession(text: script.body))
     }
 
-    /// Adds this session's words read and repeated to the script.
+    /// Adds this session to the script's stats and history.
     private func saveStats() {
         let stats = session.engine.takeStats()
         guard stats.read + stats.repeated > 0 else { return }
@@ -75,6 +78,15 @@ struct PrompterView: View {
         script.wordsRepeated += stats.repeated
         script.sessions += 1
         script.lastPromptedAt = Date()
+
+        let minutes = stats.duration / 60
+        let wpm = minutes > 0.1 ? Int(Double(stats.read + stats.repeated) / minutes) : 0
+        let entry = PromptSession(duration: stats.duration,
+                                  wordsRead: stats.read,
+                                  wordsRepeated: stats.repeated,
+                                  wpm: wpm)
+        context.insert(entry)
+        entry.script = script
     }
 
     var body: some View {
@@ -125,6 +137,8 @@ struct PrompterView: View {
         .onChange(of: mirror) { applySettings() }
         .onChange(of: autoScroll) { applySettings() }
         .onChange(of: speed) { applySettings() }
+        .onChange(of: highlight) { applySettings() }
+        .onChange(of: font) { applySettings() }
         .alert("Heads up", isPresented: Binding(
             get: { session.message != nil },
             set: { if !$0 { session.message = nil } }
@@ -163,7 +177,7 @@ struct PrompterView: View {
             Text(session.engine.isPaused ? "Paused" : session.status)
                 .font(.subheadline)
             Spacer()
-            Text("Read \(session.engine.wordsRead) · repeated \(session.engine.wordsRepeated)")
+            Text("Read \(session.engine.wordsRead) · rep \(session.engine.wordsRepeated) · \(session.engine.liveWPM.map { "\($0) wpm" } ?? "-- wpm")")
                 .font(.subheadline.monospacedDigit())
                 .foregroundStyle(.secondary)
         }
@@ -241,6 +255,8 @@ struct PrompterView: View {
         session.renderer.autoScroll = autoScroll
         session.renderer.speed = CGFloat(speed)
         session.engine.followVoice = !autoScroll
+        session.renderer.highlightColor = (HighlightColor(rawValue: highlight) ?? .yellow).uiColor
+        session.renderer.font = PrompterFont(rawValue: font) ?? .standard
     }
 }
 

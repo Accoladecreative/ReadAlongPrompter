@@ -10,6 +10,6 @@ struct ReadAlongApp: App {
         }
         // Saves scripts on the phone. If you add the iCloud (CloudKit) capability
         // in Xcode, SwiftData syncs them to iCloud automatically. See README.
-        .modelContainer(for: Script.self)
+        .modelContainer(for: [Script.self, PromptSession.self])
     }
 }
